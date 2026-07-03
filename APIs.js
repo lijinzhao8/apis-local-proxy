@@ -2236,7 +2236,9 @@ async function handleResponsesAPI(request, corsHeaders) {
                 // Anthropic 流式 → OpenAI 流式 SSE → Responses API 流式 SSE
                 const { readable, writable } = new TransformStream();
                 const writer = writable.getWriter();
-                const transformer = createAnthropicStreamTransformer(upstreamResp.body, async function() {});
+                const transformer = createAnthropicStreamTransformer(upstreamResp.body, async function(usage) {
+                  recordUsageAndDebit(allowanceInfo, acct, model, model, usage, bodyToSend, Date.now() - startTime, 200, true, '', request, ua, ip).catch(() => {});
+                });
                 const tReader = transformer.getReader();
                 const decoder = new TextDecoder();
                 const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false };
@@ -2286,6 +2288,7 @@ async function handleResponsesAPI(request, corsHeaders) {
               (async () => {
                 const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false };
                 let buffer = '';
+                let finalUsage = null;
                 try {
                   while (true) {
                     const { done, value } = await reader.read();
@@ -2305,6 +2308,10 @@ async function handleResponsesAPI(request, corsHeaders) {
                         if (chatChunk.choices && chatChunk.choices[0] && chatChunk.choices[0].delta && chatChunk.choices[0].delta.content) {
                           state.hasContent = true;
                         }
+                        // 捕获最后一个包含 usage 的 chunk
+                        if (chatChunk.usage) {
+                          finalUsage = chatChunk.usage;
+                        }
                         const responseLines = chatStreamChunkToResponses(chatChunk, responseId, state);
                         for (const rl of responseLines) {
                           await writer.write(new TextEncoder().encode(rl + '\n\n'));
@@ -2313,6 +2320,11 @@ async function handleResponsesAPI(request, corsHeaders) {
                     }
                   }
                 } catch {}
+                // 记录 usage（如有）
+                if (finalUsage) {
+                  const chatUsage = extractUsageTokens(finalUsage);
+                  recordUsageAndDebit(allowanceInfo, acct, model, model, chatUsage, bodyToSend, Date.now() - startTime, 200, true, '', request, ua, ip).catch(() => {});
+                }
                 await writer.close();
               })();
 
@@ -2334,16 +2346,15 @@ async function handleResponsesAPI(request, corsHeaders) {
                 const responsesResp = chatResponseToResponses(openaiData, responseId);
                 // 【Fix 4】使用 extractUsageTokens 提取完整的 usage（含 cache 字段）
                 const usage = extractUsageTokens(anthropicResp.usage || anthropicResp);
-                const consumed = usage.inputTokens + usage.outputTokens;
-                recordUsageAndDebit(acct, model, usage, startTime, consumed, true, '', request, ua, ip).catch(() => {});
+                recordUsageAndDebit(allowanceInfo, acct, model, model, usage, bodyToSend, Date.now() - startTime, 200, false, '', request, ua, ip).catch(() => {});
                 return new Response(JSON.stringify(responsesResp), {
                   headers: { 'Content-Type': 'application/json', ...corsHeaders },
                 });
               }
               const chatResp = await upstreamResp.json();
               const responsesResp = chatResponseToResponses(chatResp, responseId);
-              const consumed = (chatResp.usage?.completion_tokens || 0) + (chatResp.usage?.prompt_tokens || 0);
-              recordUsageAndDebit(acct, model, chatResp.usage, startTime, consumed, true, '', request, ua, ip).catch(() => {});
+              const chatUsage = extractUsageTokens(chatResp.usage || chatResp);
+              recordUsageAndDebit(allowanceInfo, acct, model, model, chatUsage, bodyToSend, Date.now() - startTime, 200, false, '', request, ua, ip).catch(() => {});
               return new Response(JSON.stringify(responsesResp), {
                 headers: { 'Content-Type': 'application/json', ...corsHeaders },
               });
@@ -3706,8 +3717,18 @@ function openaiToAnthropicRequest(body) {
       anthropicBody.thinking = { type: 'enabled' };
       // Anthropic 要求 thinking 时必须有 budget_tokens，从 max_tokens 推算
       if (anthropicBody.max_tokens) {
-        // 取 max_tokens 的 80%，上限 16384（Anthropic 最大推荐值）
-        anthropicBody.thinking.budget_tokens = Math.min(Math.floor(anthropicBody.max_tokens * 0.8), 16384);
+        // budget_tokens 要求：>= 1024，且严格 < max_tokens
+        var budget = Math.min(Math.floor(anthropicBody.max_tokens * 0.8), 16384);
+        budget = Math.max(budget, 1024);
+        if (budget >= anthropicBody.max_tokens) {
+          budget = anthropicBody.max_tokens - 1;
+        }
+        if (budget >= 1024) {
+          anthropicBody.thinking.budget_tokens = budget;
+        } else {
+          // max_tokens 太小无法启用 thinking，降级为 disabled
+          anthropicBody.thinking = { type: 'disabled' };
+        }
       } else {
         anthropicBody.thinking.budget_tokens = 16384;
       }
@@ -3901,6 +3922,11 @@ function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
           var partialJson = delta.partial_json || '';
           if (currentToolCall) currentToolCall.args += partialJson;
           lines.push('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: snapshotIndex - 1, "function": { "arguments": partialJson } }] } }] }));
+        } else if (delta.type === 'signature_delta') {
+          // signature_delta：Anthropic 单独发送 thinking signature 的事件
+          if (delta.signature) {
+            pendingThinkingSignature = delta.signature;
+          }
         }
         break;
       }
