@@ -1961,6 +1961,19 @@ function chatResponseToResponses(chatResp, responseId) {
   const message = choice ? choice.message : {};
   const outputItems = [];
 
+  // reasoning item (if present)
+  if (message.reasoning_content) {
+    const reasoningItem = {
+      type: 'reasoning',
+      id: generateOutputItemId(),
+      content: [{ type: 'reasoning_text', text: message.reasoning_content }],
+    };
+    if (message.reasoning_content_signature) {
+      reasoningItem.content[0].signature = message.reasoning_content_signature;
+    }
+    outputItems.push(reasoningItem);
+  }
+
   // message item
   const messageItem = {
     type: 'message',
@@ -1987,6 +2000,8 @@ function chatResponseToResponses(chatResp, responseId) {
   outputItems.push(messageItem);
 
   const usage = chatResp.usage || {};
+  // cached_tokens can be at top level (Anthropic) or in prompt_tokens_details (OpenAI)
+  const cachedTokens = usage.cached_tokens || usage.prompt_tokens_details?.cached_tokens || 0;
   return {
     id: responseId,
     object: 'response',
@@ -1999,7 +2014,7 @@ function chatResponseToResponses(chatResp, responseId) {
       output_tokens: usage.completion_tokens || 0,
       total_tokens: usage.total_tokens || 0,
       input_tokens_details: {
-        cached_tokens: usage.prompt_tokens_details?.cached_tokens || 0,
+        cached_tokens: cachedTokens,
       },
       output_tokens_details: {},
     },
@@ -2048,6 +2063,19 @@ function chatStreamChunkToResponses(chunk, responseId, state) {
     }));
   }
 
+  // reasoning_content delta
+  if (delta.reasoning_content) {
+    lines.push('data: ' + JSON.stringify({
+      type: 'response.output_item.delta',
+      delta: {
+        type: 'reasoning_delta',
+        delta: delta.reasoning_content,
+      },
+      output_index: state.outputIndex,
+      item_id: state.itemId + '_reasoning',
+    }));
+  }
+
   // tool_calls delta
   if (delta.tool_calls) {
     for (const tc of delta.tool_calls) {
@@ -2083,6 +2111,8 @@ function chatStreamChunkToResponses(chunk, responseId, state) {
     }
     // usage
     const usage = chunk.usage || {};
+    // cached_tokens can be at top level (Anthropic) or in prompt_tokens_details (OpenAI)
+    const cachedTokens = usage.cached_tokens || usage.prompt_tokens_details?.cached_tokens || 0;
     const completed = {
       type: 'response.completed',
       response: {
@@ -2096,7 +2126,7 @@ function chatStreamChunkToResponses(chunk, responseId, state) {
           input_tokens: usage.prompt_tokens || 0,
           output_tokens: usage.completion_tokens || 0,
           total_tokens: usage.total_tokens || 0,
-          input_tokens_details: { cached_tokens: usage.prompt_tokens_details?.cached_tokens || 0 },
+          input_tokens_details: { cached_tokens: cachedTokens },
         },
       },
     };
