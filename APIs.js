@@ -1501,8 +1501,15 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
     const allowanceStatus = await getAllowanceStatus(collectAllowanceTargets(accounts, allowanceConfig));
     const allowanceInfo = resolveAllowanceForAccount(acct, allowanceConfig);
 
-    const baseUrl = String(acct.base_url).replace(/\/chat\/completions\/?$/, '').replace(/\/+$/, '');
-    const headers = {
+    const isAnthropic = acct.format === 'anthropic';
+    const testEndpoint = isAnthropic ? '/v1/messages' : '/v1/chat/completions';
+    const baseUrl = String(acct.base_url).replace(/\/+$/, '');
+    const testUrl = buildTargetUrl(baseUrl, testEndpoint);
+    const headers = isAnthropic ? {
+      'Content-Type': 'application/json',
+      'x-api-key': acct.api_key,
+      'anthropic-version': '2023-06-01',
+    } : {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer ' + acct.api_key,
     };
@@ -1540,10 +1547,13 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
       while (true) {
         const t0 = Date.now();
         try {
-          const resp = await poolFetch(baseUrl + '/chat/completions', {
+          const testBody = isAnthropic
+            ? { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }
+            : { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false };
+          const resp = await poolFetch(testUrl, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false }),
+            body: JSON.stringify(testBody),
             timeout: 15000,
           });
           const text = await resp.text();
@@ -1559,8 +1569,13 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
                 }
               }
               const j = JSON.parse(jsonText);
-              ok = !!j.choices;
-              if (!ok) lastErr = '响应无 choices 字段';
+              if (isAnthropic) {
+                ok = !!(j.content && j.content.length > 0);
+                if (!ok) lastErr = '响应无 content 字段';
+              } else {
+                ok = !!j.choices;
+                if (!ok) lastErr = '响应无 choices 字段';
+              }
             } catch { lastErr = '响应非 JSON: ' + text.slice(0, 100); }
             lastStatus = resp.status;
             break; // 成功或不可重试的响应，跳出重试
