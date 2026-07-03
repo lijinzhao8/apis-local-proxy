@@ -704,6 +704,7 @@ function handleAdmin(request, corsHeaders) {
   h += '<div class="form-group"><label>名称 *</label><input type="text" id="f_name" name="account_name" autocomplete="organization" placeholder="例：阿里云百炼"></div>';
   h += '<div class="form-group"><label>接口地址(Base URL) *</label><input type="text" id="f_url" name="account_url" autocomplete="url" placeholder="https://api.openai.com/v1"></div>';
   h += '<div class="form-group"><label>API Key *</label><div class="key-wrap"><input type="password" id="f_key" name="account_key" autocomplete="off" placeholder="sk-..."><button type="button" class="key-toggle" id="btnToggleKey">显示</button></div></div>';
+  h += '<div class="form-group"><label>请求格式</label><select id="f_format"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></div>';
   h += '<div class="form-group"><label>支持的模型 *（每行一个）</label><div class="flex-gap"><textarea id="f_models" name="account_models" autocomplete="off" placeholder="gpt-4"></textarea><button type="button" class="btn btn-sm btn-primary" id="btnPickModels" style="height:80px">可选模型</button></div><div id="modelPickerPanel" style="display:none;margin-top:6px;border:1px solid #ddd;border-radius:8px;background:#fff;padding:16px;max-height:60vh;overflow-y:auto;box-shadow:0 2px 8px rgba(0,0,0,.08)"></div></div>';
   h += '<div class="form-group"><label>模型映射（可选）<br><span style="font-size:12px;color:#999">每行一个，客户端模型=上游模型</span></label><textarea id="f_modelMap" name="account_model_map" autocomplete="off" placeholder="gpt-4=gpt-4-turbo"></textarea></div>';
 
@@ -803,6 +804,7 @@ function handleAdmin(request, corsHeaders) {
   h += 'var pm=a.pool_mode===true?"<span class=\\"badge bg-green\\">是</span>":"<span class=\\"badge bg-red\\">否</span>";';
   h += 't+="<td>"+pm+"</td>";';
   h += 't+="<td>"+(a.pool_mode===true?(a.pool_mode_retry_count!=null?a.pool_mode_retry_count:3):"-")+"</td>";';
+  // 格式列已移除
   h += 't+="<td>"+esc(a.note||"-")+"</td></tr>"';
   h += '}';
   h += 't+="</tbody></table>";el.innerHTML=t;';
@@ -917,13 +919,14 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
   h += 'var rc=parseInt(document.getElementById("f_retryCount").value)||0;';
   h += 'if(rc<0)rc=0;if(rc>10)rc=10;';
   h += 'var allowType=pm?"shared":"total";var ratesText=allowType==="shared"?document.getElementById("f_sharedRates").value:document.getElementById("f_quotaRates").value;var rr=parseRatesToRows(ratesText);if(en){var rMap={};var hasStar=false;for(var ri=0;ri<rr.length;ri++){rMap[rr[ri].model]=rr[ri];if(rr[ri].model==="*")hasStar=true}if(hasStar){var wc=rMap["*"];if(!wc.input&&!wc.output&&!wc.cache_hit&&!wc.cache_create&&!wc.calls)hasStar=false}if(!hasStar){var missing=[];for(var mi=0;mi<models.length;mi++){var mm=models[mi];var rm=rMap[mm];if(!rm||(!rm.input&&!rm.output&&!rm.cache_hit&&!rm.cache_create&&!rm.calls))missing.push(mm)}if(missing.length){toast("以下模型缺少消耗规则: "+missing.join(", "),"err");return}}};'
+  h += 'var format=document.getElementById("f_format").value;';
   h += 'var mmtext=document.getElementById("f_modelMap").value.trim();';
   h += 'var model_map={};';
   h += 'if(mmtext){mmtext.split("\\n").map(function(s){return s.trim()}).filter(Boolean).forEach(function(line){var eq=line.indexOf("=");if(eq>0){var keyName=line.substring(0,eq).trim();var val=line.substring(eq+1).trim();if(keyName&&val)model_map[keyName]=val}})}';
   h += 'var rsText=document.getElementById("f_retryStatuses").value.trim();';
   h += 'var rs=[];if(rsText){rs=rsText.split(",").map(function(s){return parseInt(s.trim())}).filter(function(n){return!isNaN(n)})}';
   h += 'if(!rs.length)rs=[401,403,429];';
-  h += 'var body={name:name,base_url:url,api_key:key,models:models,model_map:model_map,priority:p,weight:w,max_concurrency:mc,enabled:en,note:note,pool_mode:pm,pool_mode_retry_count:rc,pool_retry_statuses:rs,allowance:getAllowanceFormData()};';
+  h += 'var body={name:name,base_url:url,api_key:key,format:format,models:models,model_map:model_map,priority:p,weight:w,max_concurrency:mc,enabled:en,note:note,pool_mode:pm,pool_mode_retry_count:rc,pool_retry_statuses:rs,allowance:getAllowanceFormData()};';
   h += 'if(id)body.id=id;';
   h += 'try{var r=await adminFetch(base+"/admin/accounts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});';
   h += 'var d=await r.json();';
@@ -944,6 +947,7 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
   h += 'document.getElementById("f_models").value=(a.models||[]).join("\\n");';
   h += 'var mmLines=[];if(a.model_map){for(var mk in a.model_map){if(a.model_map.hasOwnProperty(mk))mmLines.push(mk+"="+a.model_map[mk])}}';
   h += 'document.getElementById("f_modelMap").value=mmLines.join("\\n");';
+  h += 'document.getElementById("f_format").value=a.format||"openai";';
   h += 'document.getElementById("f_priority").value=a.priority||1;';
   h += 'document.getElementById("f_weight").value=a.weight||1;';
   h += 'document.getElementById("f_maxConcurrency").value=a.max_concurrency!=null?a.max_concurrency:0;';
@@ -973,7 +977,7 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
   h += 'if(!a){toast("账号不存在","err");return}';
   h += 'var newEnabled=a.enabled===false?true:false;';
   h += 'try{';
-  h += 'var body={name:a.name,base_url:a.base_url,api_key:a.api_key,models:a.models||[],model_map:a.model_map||{},priority:a.priority||1,weight:a.weight||1,max_concurrency:a.max_concurrency||0,enabled:newEnabled,note:a.note||"",pool_mode:a.pool_mode===true,pool_mode_retry_count:a.pool_mode_retry_count!=null?a.pool_mode_retry_count:3,pool_retry_statuses:a.pool_retry_statuses||[401,403,429],id:id};';
+  h += 'var body={name:a.name,base_url:a.base_url,api_key:a.api_key,format:a.format||"openai",models:a.models||[],model_map:a.model_map||{},priority:a.priority||1,weight:a.weight||1,max_concurrency:a.max_concurrency||0,enabled:newEnabled,note:a.note||"",pool_mode:a.pool_mode===true,pool_mode_retry_count:a.pool_mode_retry_count!=null?a.pool_mode_retry_count:3,pool_retry_statuses:a.pool_retry_statuses||[401,403,429],id:id};';
   h += 'var r=await adminFetch(base+"/admin/accounts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});';
   h += 'var d=await r.json();';
   h += 'if(d.success){toast(newEnabled?"已启用":"已禁用","ok");loadAccountsList()}else{toast("切换失败: "+d.error,"err")}';
@@ -1382,6 +1386,7 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
           name: body.name,
           base_url: body.base_url,
           api_key: body.api_key,
+          format: body.format || 'openai',
           models: body.models || [],
           model_map: normalizeModelMap(body.model_map),
           priority: normalizePriority(body),
@@ -1401,6 +1406,7 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
         if (body.name !== undefined) accounts[idx].name = body.name;
         if (body.base_url !== undefined) accounts[idx].base_url = body.base_url;
         if (body.api_key !== undefined) accounts[idx].api_key = body.api_key;
+        if (body.format !== undefined) accounts[idx].format = body.format;
         if (body.models !== undefined) accounts[idx].models = body.models;
         if (body.model_map !== undefined) accounts[idx].model_map = normalizeModelMap(body.model_map);
         if (body.priority !== undefined) accounts[idx].priority = normalizePriority(body);
@@ -1423,6 +1429,7 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
         name: body.name,
         base_url: body.base_url,
         api_key: body.api_key,
+        format: body.format || 'openai',
         models: body.models || [],
         model_map: normalizeModelMap(body.model_map),
         priority: normalizePriority(body),
@@ -2151,11 +2158,18 @@ async function handleResponsesAPI(request, corsHeaders) {
     const order = weightedShuffle(group);
     for (const acct of order) {
       try {
-        const targetUrl = buildTargetUrl(acct.base_url, '/v1/chat/completions');
+        const isAnthropic = acct.format === 'anthropic';
+        const targetUrl = buildTargetUrl(acct.base_url, isAnthropic ? '/v1/messages' : '/v1/chat/completions');
         const mappedModel = findMappedModel(acct, model);
-        let bodyToSend = (mappedModel !== model) ? { ...chatBody, model: mappedModel } : { ...chatBody };
-        if (isStream) {
-          bodyToSend.stream_options = { ...(bodyToSend.stream_options || {}), include_usage: true };
+        let bodyToSend;
+        if (isAnthropic) {
+          var baseForAnthropic = (mappedModel !== model) ? { ...chatBody, model: mappedModel } : { ...chatBody };
+          bodyToSend = openaiToAnthropicRequest(baseForAnthropic);
+        } else {
+          bodyToSend = (mappedModel !== model) ? { ...chatBody, model: mappedModel } : { ...chatBody };
+          if (isStream) {
+            bodyToSend.stream_options = { ...(bodyToSend.stream_options || {}), include_usage: true };
+          }
         }
 
         const allowanceRuntime = resolveAllowanceRuntime(acct, mappedModel || model, allowanceConfig, allowanceStatus);
@@ -2181,7 +2195,11 @@ async function handleResponsesAPI(request, corsHeaders) {
 
             const upstreamResp = await poolFetch(targetUrl, {
               method: 'POST',
-              headers: {
+              headers: isAnthropic ? {
+                'Content-Type': 'application/json',
+                'x-api-key': acct.api_key,
+                'anthropic-version': '2023-06-01',
+              } : {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer ' + acct.api_key,
               },
@@ -2197,6 +2215,31 @@ async function handleResponsesAPI(request, corsHeaders) {
 
             // 成功！记录 usage 并返回
             if (isStream) {
+              if (isAnthropic) {
+                // Anthropic 流式 → OpenAI 流式 SSE
+                const { readable, writable } = new TransformStream();
+                const writer = writable.getWriter();
+                const transformer = createAnthropicStreamTransformer(upstreamResp.body, async function() {});
+                const tReader = transformer.getReader();
+                (async () => {
+                  try {
+                    while (true) {
+                      const { done, value } = await tReader.read();
+                      if (done) break;
+                      await writer.write(value);
+                    }
+                  } catch {} finally { await writer.close(); }
+                })();
+                return new Response(readable, {
+                  status: 200,
+                  headers: {
+                    'Content-Type': 'text/event-stream',
+                    'Cache-Control': 'no-cache',
+                    'Connection': 'keep-alive',
+                    ...corsHeaders,
+                  },
+                });
+              }
               // 流式：直接 pipe 上游 SSE，同时转发
               const { readable, writable } = new TransformStream();
               const writer = writable.getWriter();
@@ -2247,6 +2290,15 @@ async function handleResponsesAPI(request, corsHeaders) {
               });
             } else {
               // 非流式
+              if (isAnthropic) {
+                const anthropicResp = await upstreamResp.json();
+                const openaiData = anthropicToOpenaiResponse(anthropicResp);
+                const consumed = (openaiData.usage?.completion_tokens || 0) + (openaiData.usage?.prompt_tokens || 0);
+                recordUsageAndDebit(acct, model, { input_tokens: openaiData.usage?.prompt_tokens, output_tokens: openaiData.usage?.completion_tokens }, startTime, consumed, true, '', request, ua, ip).catch(() => {});
+                return new Response(JSON.stringify(openaiData), {
+                  headers: { 'Content-Type': 'application/json', ...corsHeaders },
+                });
+              }
               const chatResp = await upstreamResp.json();
               const responsesResp = chatResponseToResponses(chatResp, responseId);
               const consumed = (chatResp.usage?.completion_tokens || 0) + (chatResp.usage?.prompt_tokens || 0);
@@ -2338,14 +2390,18 @@ async function handleProxy(request, path, corsHeaders) {
       const maxConc = acct.max_concurrency || 0;
 
       try {
-        const targetUrl = buildTargetUrl(acct.base_url, path);
-        // 检查 model_map 映射，若命中则复制 body 并替换 model（避免污染原始 body）
+        const isAnthropic = acct.format === 'anthropic';
+        const targetUrl = buildTargetUrl(acct.base_url, isAnthropic ? '/v1/messages' : path);
         const mappedModel = findMappedModel(acct, model);
-        let bodyToSend = (mappedModel !== model) ? { ...body, model: mappedModel } : { ...body };
-        // 流式请求尽量让上游返回最终 usage chunk，便于记录 input/output/cache tokens。
-        // 不支持 stream_options 的上游通常会忽略；若严格报错，会按既有池模式切换/返回。
-        if (isStream) {
-          bodyToSend.stream_options = { ...(bodyToSend.stream_options || {}), include_usage: true };
+        let bodyToSend;
+        if (isAnthropic) {
+          var baseForAnthropic = (mappedModel !== model) ? { ...body, model: mappedModel } : { ...body };
+          bodyToSend = openaiToAnthropicRequest(baseForAnthropic);
+        } else {
+          bodyToSend = (mappedModel !== model) ? { ...body, model: mappedModel } : { ...body };
+          if (isStream) {
+            bodyToSend.stream_options = { ...(bodyToSend.stream_options || {}), include_usage: true };
+          }
         }
 
         const allowanceRuntime = resolveAllowanceRuntime(acct, mappedModel || model, allowanceConfig, allowanceStatus);
@@ -2395,7 +2451,11 @@ async function handleProxy(request, path, corsHeaders) {
             tFetch = Date.now();
             response = await poolFetch(targetUrl, {
               method: 'POST',
-              headers: {
+              headers: isAnthropic ? {
+                'Content-Type': 'application/json',
+                'x-api-key': acct.api_key,
+                'anthropic-version': '2023-06-01',
+              } : {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer ' + acct.api_key,
               },
@@ -2424,6 +2484,21 @@ async function handleProxy(request, path, corsHeaders) {
           // 2xx/3xx 成功
           if (response.ok) {
             if (isStream) {
+              if (isAnthropic) {
+                return new Response(createAnthropicStreamTransformer(response.body, async function(usage) {
+                  await recordUsageAndDebit(allowanceInfo, acct, model, mappedModel || model,
+                    usage, bodyToSend, Date.now() - startTime, response.status, true, '', request, ua, ip);
+                  await concurrencyDO.handleEnd({ requestId: concurrencyRequestId });
+                }), {
+                  status: response.status,
+                  headers: {
+                    'Content-Type': 'text/event-stream',
+                    'Cache-Control': 'no-cache',
+                    ...corsHeaders,
+                    ...timingHeaders,
+                  },
+                });
+              }
               return new Response(wrapStreamWithFinalize(response.body, async function(usage) {
                 await recordUsageAndDebit(allowanceInfo, acct, model, mappedModel || model,
                   usage, bodyToSend, Date.now() - startTime, response.status, true, '', request, ua, ip);
@@ -2444,18 +2519,32 @@ async function handleProxy(request, path, corsHeaders) {
               // 非流式：读取 body 提取 usage 后返回
               const text = await response.text();
               let inputTokens = 0, outputTokens = 0, totalTokens = 0, cacheTokens = 0;
-              try {
-                const data = JSON.parse(text);
-                const usage = extractUsageTokens(data.usage || data);
-                inputTokens = usage.inputTokens;
-                outputTokens = usage.outputTokens;
-                totalTokens = usage.totalTokens;
-                cacheTokens = usage.cacheTokens;
-              } catch {}
+              let responseText = text;
+              if (isAnthropic) {
+                try {
+                  const anthropicData = JSON.parse(text);
+                  const openaiData = anthropicToOpenaiResponse(anthropicData);
+                  const usage = extractUsageTokens(anthropicData.usage || anthropicData);
+                  inputTokens = usage.inputTokens;
+                  outputTokens = usage.outputTokens;
+                  totalTokens = usage.totalTokens;
+                  cacheTokens = usage.cacheTokens;
+                  responseText = JSON.stringify(openaiData);
+                } catch {}
+              } else {
+                try {
+                  const data = JSON.parse(text);
+                  const usage = extractUsageTokens(data.usage || data);
+                  inputTokens = usage.inputTokens;
+                  outputTokens = usage.outputTokens;
+                  totalTokens = usage.totalTokens;
+                  cacheTokens = usage.cacheTokens;
+                } catch {}
+              }
               await recordUsageAndDebit(allowanceInfo, acct, model, mappedModel || model,
                 { inputTokens, outputTokens, totalTokens, cacheTokens }, bodyToSend,
                 durationMs, response.status, false, '', request, ua, ip);
-              return new Response(text, {
+              return new Response(responseText, {
                 status: response.status,
                 headers: { 'Content-Type': 'application/json', ...corsHeaders, ...timingHeaders },
               });
@@ -3439,6 +3528,318 @@ function buildTargetUrl(baseUrl, requestPath) {
   }
 
   return base + requestPath;
+}
+
+// ===================== Anthropic ↔ OpenAI 格式转换 =====================
+
+// OpenAI 请求体 → Anthropic 请求体
+function openaiToAnthropicRequest(body) {
+  // 0. 克隆全部字段，再逐一修正/删除
+  var anthropicBody = {};
+  // 先复制顶层所有可枚举属性（不含原型链）
+  for (var key in body) {
+    if (body.hasOwnProperty(key)) {
+      anthropicBody[key] = body[key];
+    }
+  }
+
+  // 1. 提取 system 消息，放到顶层 system 字段
+  const systemMsgs = (body.messages || []).filter(function(m) { return m.role === 'system'; });
+  const systemText = systemMsgs.map(function(m) { return typeof m.content === 'string' ? m.content : ''; }).filter(Boolean).join('\n');
+  if (systemText) {
+    anthropicBody.system = systemText;
+  }
+
+  // 2. 过滤 system 消息，保留其他消息，并逐条转换
+  var messages = (body.messages || []).filter(function(m) { return m.role !== 'system'; });
+  messages = messages.map(function(msg) {
+    // tool 角色 → user 角色 + tool_result 内容块
+    if (msg.role === 'tool') {
+      var toolContent = [];
+      var resultContent = (msg.content !== null && msg.content !== undefined)
+        ? msg.content : '';
+      if (typeof resultContent === 'string') {
+        toolContent.push({ type: 'tool_result', tool_use_id: msg.tool_call_id, content: resultContent });
+      } else if (Array.isArray(resultContent)) {
+        toolContent.push({ type: 'tool_result', tool_use_id: msg.tool_call_id, content: resultContent });
+      } else {
+        toolContent.push({ type: 'tool_result', tool_use_id: msg.tool_call_id, content: String(resultContent) });
+      }
+      return { role: 'user', content: toolContent };
+    }
+
+    // assistant 消息含 tool_calls → content 数组中插入 tool_use 块
+    if (msg.role === 'assistant' && msg.tool_calls && Array.isArray(msg.tool_calls)) {
+      var aContent = [];
+      if (msg.content) {
+        aContent.push({ type: 'text', text: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content) });
+      }
+      for (var ti = 0; ti < msg.tool_calls.length; ti++) {
+        var tc = msg.tool_calls[ti];
+        var tcInput = {};
+        try { tcInput = JSON.parse(tc.function.arguments); } catch(e) { tcInput = {}; }
+        aContent.push({ type: 'tool_use', id: tc.id || ('toolu_' + ti), name: tc.function.name, input: tcInput });
+      }
+      return { role: 'assistant', content: aContent };
+    }
+
+    // 图片消息
+    if (Array.isArray(msg.content)) {
+      return { role: msg.role, content: msg.content.map(function(part) {
+        if (part && part.type === 'image_url') {
+          var url = part.image_url && part.image_url.url || '';
+          var isBase64 = url.indexOf(';base64,') > 0;
+          if (isBase64) {
+            var parts = url.split(';base64,');
+            var mediaType = parts[0].replace('data:', '') || 'image/png';
+            return { type: 'image', source: { type: 'base64', media_type: mediaType, data: parts[1] } };
+          }
+          return { type: 'text', text: url };
+        }
+        return part;
+      })};
+    }
+    return msg;
+  });
+  anthropicBody.messages = messages;
+
+  // 3. max_tokens / max_completion_tokens 归一化
+  if (anthropicBody.max_completion_tokens !== undefined) {
+    if (anthropicBody.max_tokens === undefined) {
+      anthropicBody.max_tokens = anthropicBody.max_completion_tokens;
+    }
+    delete anthropicBody.max_completion_tokens;
+  }
+  // Anthropic 的 max_tokens 是必填字段，给个合理的默认值
+  if (anthropicBody.max_tokens === undefined) {
+    anthropicBody.max_tokens = 8192;
+  }
+
+  // 4. tools 转换：OpenAI function 格式 → Anthropic input_schema 格式
+  if (anthropicBody.tools && Array.isArray(anthropicBody.tools)) {
+    anthropicBody.tools = anthropicBody.tools.map(function(t) {
+      if (t.type === 'function') {
+        return { name: t.function.name, description: t.function.description || '', input_schema: t.function.parameters || { type: 'object', properties: {} } };
+      }
+      return t;
+    });
+  }
+
+  // 5. tool_choice 转换
+  if (anthropicBody.tool_choice !== undefined) {
+    if (typeof anthropicBody.tool_choice === 'string') {
+      anthropicBody.tool_choice = { type: anthropicBody.tool_choice };
+    } else if (typeof anthropicBody.tool_choice === 'object') {
+      if (anthropicBody.tool_choice.type === 'function' && anthropicBody.tool_choice.function) {
+        anthropicBody.tool_choice = { type: 'tool', name: anthropicBody.tool_choice.function.name };
+      }
+      // 其他格式（如 {type:"tool","name":"..."}）保持不变
+    }
+  }
+
+  // 6. stop → stop_sequences
+  if (anthropicBody.stop !== undefined) {
+    anthropicBody.stop_sequences = Array.isArray(anthropicBody.stop) ? anthropicBody.stop : [anthropicBody.stop];
+    delete anthropicBody.stop;
+  }
+
+  // 7. 删除 OpenAI 专有、Anthropic 不认识的字段
+  var openaiOnly = ['stream_options', 'frequency_penalty', 'presence_penalty', 'logit_bias',
+    'user', 'n', 'seed', 'response_format', 'parallel_tool_calls', 'reasoning_effort'];
+  for (var oi = 0; oi < openaiOnly.length; oi++) {
+    delete anthropicBody[openaiOnly[oi]];
+  }
+
+  return anthropicBody;
+}
+
+// Anthropic 非流式响应体 → OpenAI 非流式响应体
+function anthropicToOpenaiResponse(anthropicBody) {
+  var content = anthropicBody.content || [];
+  var textContent = content.filter(function(c) { return c.type === 'text' || c.type === 'thinking'; }).map(function(c) { return c.text || c.thinking || ''; }).join('');
+  var toolUseContent = content.filter(function(c) { return c.type === 'tool_use'; });
+
+  var finishMap = { end_turn: 'stop', max_tokens: 'length', stop_sequence: 'stop', tool_use: 'tool_calls' };
+  var finishReason = finishMap[anthropicBody.stop_reason] || anthropicBody.stop_reason || 'stop';
+
+  var openaiResp = {
+    id: anthropicBody.id || ('chatcmpl-' + Date.now()),
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: anthropicBody.model || '',
+    choices: [{
+      index: 0,
+      message: { role: 'assistant', content: textContent || null },
+      finish_reason: finishReason,
+      logprobs: null,
+    }],
+    usage: {
+      prompt_tokens: (anthropicBody.usage && anthropicBody.usage.input_tokens) || 0,
+      completion_tokens: (anthropicBody.usage && anthropicBody.usage.output_tokens) || 0,
+      total_tokens: (anthropicBody.usage && (anthropicBody.usage.input_tokens + anthropicBody.usage.output_tokens)) || 0,
+    }
+  };
+
+  // tool_use 内容 → tool_calls
+  if (toolUseContent.length > 0) {
+    openaiResp.choices[0].message.tool_calls = toolUseContent.map(function(tc, i) {
+      return { id: tc.id || ('call_' + i), type: 'function', "function": { name: tc.name || '', "arguments": tc.input ? JSON.stringify(tc.input) : '{}' } };
+    });
+    openaiResp.choices[0].message.content = null;
+  }
+
+  return openaiResp;
+}
+
+// Anthropic 流式 SSE → OpenAI 流式 SSE（返回 ReadableStream）
+function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
+  var reader = upstreamBody.getReader();
+  var decoder = new TextDecoder();
+  var buffer = '';
+  var finalized = false;
+  var usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheTokens: 0, cacheCreateTokens: 0 };
+  var msgInputTokens = 0;
+  var textAccumulator = '';
+  var currentToolCall = null;
+  var snapshotIndex = 0;
+
+  async function finalize() {
+    if (finalized) return;
+    finalized = true;
+    try { if (onFinalize) await onFinalize(usage); } catch {}
+  }
+
+  // 解析 Anthropic SSE（event: xxx\ndata: xxx\n\n）
+  function parseSSEBuffer(buf) {
+    var events = [];
+    var parts = buf.split('\n\n');
+    for (var i = 0; i < parts.length - 1; i++) {
+      var block = parts[i].trim();
+      if (!block) continue;
+      var eventName = '';
+      var dataText = '';
+      var lines = block.split('\n');
+      for (var j = 0; j < lines.length; j++) {
+        var line = lines[j];
+        if (line.startsWith('event: ')) eventName = line.slice(7).trim();
+        else if (line.startsWith('data: ')) dataText = line.slice(6).trim();
+      }
+      if (dataText) events.push({ event: eventName, data: dataText });
+    }
+    return { events: events, remainder: parts[parts.length - 1] || '' };
+  }
+
+  // 单个 Anthropic 事件 → OpenAI SSE 行数组
+  function anthropicEventToOpenaiLines(eventObj) {
+    var lines = [];
+    try {
+      var parsed = JSON.parse(eventObj.data);
+    } catch (e) {
+      return lines;
+    }
+    switch (eventObj.event) {
+      case 'message_start': {
+        var msg = parsed.message || {};
+        msgInputTokens = (msg.usage && msg.usage.input_tokens) || 0;
+        lines.push('data: ' + JSON.stringify({ choices: [{ delta: { role: 'assistant' }, index: 0 }] }));
+        break;
+      }
+      case 'content_block_start': {
+        var cb = parsed.content_block || {};
+        if (cb.type === 'tool_use') {
+          currentToolCall = { id: cb.id || ('call_' + snapshotIndex), name: cb.name || '', args: '' };
+          lines.push('data: ' + JSON.stringify({
+            choices: [{ delta: { tool_calls: [{ index: snapshotIndex, id: currentToolCall.id, type: 'function', "function": { name: currentToolCall.name, "arguments": '' } }] } }]
+          }));
+          snapshotIndex++;
+        }
+        break;
+      }
+      case 'content_block_delta': {
+        var delta = parsed.delta || {};
+        if (delta.type === 'text_delta') {
+          var text = delta.text || '';
+          textAccumulator += text;
+          lines.push('data: ' + JSON.stringify({ choices: [{ delta: { content: text }, index: 0 }] }));
+        } else if (delta.type === 'thinking_delta') {
+          var thinkText = delta.thinking || '';
+          textAccumulator += thinkText;
+          lines.push('data: ' + JSON.stringify({ choices: [{ delta: { content: thinkText }, index: 0 }] }));
+        } else if (delta.type === 'input_json_delta') {
+          var partialJson = delta.partial_json || '';
+          if (currentToolCall) currentToolCall.args += partialJson;
+          lines.push('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: snapshotIndex - 1, "function": { "arguments": partialJson } }] } }] }));
+        }
+        break;
+      }
+      case 'content_block_stop': {
+        if (currentToolCall) currentToolCall = null;
+        break;
+      }
+      case 'message_delta': {
+        var msgDelta = parsed.delta || {};
+        var msgUsage = parsed.usage || {};
+        usage.inputTokens = msgInputTokens;
+        usage.outputTokens = msgUsage.output_tokens || 0;
+        usage.totalTokens = msgInputTokens + usage.outputTokens;
+        var finishMap = { end_turn: 'stop', max_tokens: 'length', stop_sequence: 'stop', tool_use: 'tool_calls' };
+        var fr = finishMap[msgDelta.stop_reason] || msgDelta.stop_reason || 'stop';
+        var finishData = { choices: [{ delta: {}, finish_reason: fr, index: 0 }] };
+        finishData.usage = { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens, total_tokens: usage.totalTokens };
+        lines.push('data: ' + JSON.stringify(finishData));
+        break;
+      }
+      case 'message_stop': {
+        lines.push('data: [DONE]');
+        break;
+      }
+    }
+    return lines;
+  }
+
+  // 用 start 替代 pull：一次性读取上游所有数据，避免 pull 背压问题
+  return new ReadableStream({
+    start: function(controller) {
+      (async function() {
+        try {
+          while (true) {
+            var result = await reader.read();
+            if (result.done) {
+              // 处理 buffer 中残余数据
+              if (buffer.trim()) {
+                var parsed = parseSSEBuffer(buffer + '\n\n');
+                for (var e = 0; e < parsed.events.length; e++) {
+                  var oaiLines = anthropicEventToOpenaiLines(parsed.events[e]);
+                  for (var l = 0; l < oaiLines.length; l++) {
+                    controller.enqueue(new TextEncoder().encode(oaiLines[l] + '\n\n'));
+                  }
+                }
+              }
+              await finalize();
+              controller.close();
+              return;
+            }
+            buffer += decoder.decode(result.value, { stream: true });
+            var parsed = parseSSEBuffer(buffer);
+            buffer = parsed.remainder;
+            for (var e = 0; e < parsed.events.length; e++) {
+              var oaiLines = anthropicEventToOpenaiLines(parsed.events[e]);
+              for (var l = 0; l < oaiLines.length; l++) {
+                controller.enqueue(new TextEncoder().encode(oaiLines[l] + '\n\n'));
+              }
+            }
+          }
+        } catch (err) {
+          await finalize();
+          controller.error(err);
+        }
+      })();
+    },
+    cancel: function(reason) {
+      finalized = true;
+      try { reader.cancel(reason); } catch {}
+    }
+  });
 }
 
 // 按 priority 从小到大分组，1 最优先
