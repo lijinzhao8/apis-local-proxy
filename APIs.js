@@ -1548,7 +1548,7 @@ async function handleAdminAPI(request, path, method, corsHeaders) {
         const t0 = Date.now();
         try {
           const testBody = isAnthropic
-            ? { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }
+            ? { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false }
             : { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false };
           const resp = await poolFetch(testUrl, {
             method: 'POST',
@@ -2148,6 +2148,8 @@ async function handleResponsesAPI(request, corsHeaders) {
   if (body.reasoning) {
     // reasoning effort → some providers support this
     chatBody.reasoning_effort = body.reasoning.effort || undefined;
+    // 【Fix 15】保留完整 reasoning 对象（包含 summary、exclude 等字段）供下游使用
+    chatBody.reasoning = body.reasoning;
   }
 
   const responseId = generateResponseId();
@@ -2231,17 +2233,37 @@ async function handleResponsesAPI(request, corsHeaders) {
             // 成功！记录 usage 并返回
             if (isStream) {
               if (isAnthropic) {
-                // Anthropic 流式 → OpenAI 流式 SSE
+                // Anthropic 流式 → OpenAI 流式 SSE → Responses API 流式 SSE
                 const { readable, writable } = new TransformStream();
                 const writer = writable.getWriter();
                 const transformer = createAnthropicStreamTransformer(upstreamResp.body, async function() {});
                 const tReader = transformer.getReader();
+                const decoder = new TextDecoder();
+                const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false };
                 (async () => {
+                  let buffer = '';
                   try {
                     while (true) {
                       const { done, value } = await tReader.read();
                       if (done) break;
-                      await writer.write(value);
+                      buffer += decoder.decode(value, { stream: true });
+                      const chunks = buffer.split('\n');
+                      buffer = chunks.pop();
+                      for (const line of chunks) {
+                        if (!line.startsWith('data: ')) continue;
+                        const data = line.slice(6).trim();
+                        if (data === '[DONE]') {
+                          await writer.write(new TextEncoder().encode('data: [DONE]\n\n'));
+                          continue;
+                        }
+                        try {
+                          const chatChunk = JSON.parse(data);
+                          const responseLines = chatStreamChunkToResponses(chatChunk, responseId, state);
+                          for (const rl of responseLines) {
+                            await writer.write(new TextEncoder().encode(rl + '\n\n'));
+                          }
+                        } catch {}
+                      }
                     }
                   } catch {} finally { await writer.close(); }
                 })();
@@ -2308,9 +2330,13 @@ async function handleResponsesAPI(request, corsHeaders) {
               if (isAnthropic) {
                 const anthropicResp = await upstreamResp.json();
                 const openaiData = anthropicToOpenaiResponse(anthropicResp);
-                const consumed = (openaiData.usage?.completion_tokens || 0) + (openaiData.usage?.prompt_tokens || 0);
-                recordUsageAndDebit(acct, model, { input_tokens: openaiData.usage?.prompt_tokens, output_tokens: openaiData.usage?.completion_tokens }, startTime, consumed, true, '', request, ua, ip).catch(() => {});
-                return new Response(JSON.stringify(openaiData), {
+                // 【Fix 1】转换为 Responses API 格式
+                const responsesResp = chatResponseToResponses(openaiData, responseId);
+                // 【Fix 4】使用 extractUsageTokens 提取完整的 usage（含 cache 字段）
+                const usage = extractUsageTokens(anthropicResp.usage || anthropicResp);
+                const consumed = usage.inputTokens + usage.outputTokens;
+                recordUsageAndDebit(acct, model, usage, startTime, consumed, true, '', request, ua, ip).catch(() => {});
+                return new Response(JSON.stringify(responsesResp), {
                   headers: { 'Content-Type': 'application/json', ...corsHeaders },
                 });
               }
@@ -2533,7 +2559,7 @@ async function handleProxy(request, path, corsHeaders) {
             try {
               // 非流式：读取 body 提取 usage 后返回
               const text = await response.text();
-              let inputTokens = 0, outputTokens = 0, totalTokens = 0, cacheTokens = 0;
+              let inputTokens = 0, outputTokens = 0, totalTokens = 0, cacheTokens = 0, cacheCreateTokens = 0;
               let responseText = text;
               if (isAnthropic) {
                 try {
@@ -2544,6 +2570,7 @@ async function handleProxy(request, path, corsHeaders) {
                   outputTokens = usage.outputTokens;
                   totalTokens = usage.totalTokens;
                   cacheTokens = usage.cacheTokens;
+                  cacheCreateTokens = usage.cacheCreateTokens;
                   responseText = JSON.stringify(openaiData);
                 } catch {}
               } else {
@@ -2554,10 +2581,11 @@ async function handleProxy(request, path, corsHeaders) {
                   outputTokens = usage.outputTokens;
                   totalTokens = usage.totalTokens;
                   cacheTokens = usage.cacheTokens;
+                  cacheCreateTokens = usage.cacheCreateTokens;
                 } catch {}
               }
               await recordUsageAndDebit(allowanceInfo, acct, model, mappedModel || model,
-                { inputTokens, outputTokens, totalTokens, cacheTokens }, bodyToSend,
+                { inputTokens, outputTokens, totalTokens, cacheTokens, cacheCreateTokens }, bodyToSend,
                 durationMs, response.status, false, '', request, ua, ip);
               return new Response(responseText, {
                 status: response.status,
@@ -3335,18 +3363,24 @@ function extractUsageTokens(usage) {
     usage.cache_tokens,
     usage.cachedTokens,
     usage.cacheTokens,
+    usage.cache_read_input_tokens,
+    usage.cacheReadInputTokens,
     usage.cached_content_token_count,
     usage.cachedContentTokenCount,
     promptDetails.cached_tokens,
     promptDetails.cache_tokens,
     promptDetails.cachedTokens,
     promptDetails.cacheTokens,
+    promptDetails.cache_read_input_tokens,
+    promptDetails.cacheReadInputTokens,
     promptDetails.cached_content_token_count,
     promptDetails.cachedContentTokenCount,
     cacheDetails.cached_tokens,
     cacheDetails.cache_tokens,
     cacheDetails.cachedTokens,
     cacheDetails.cacheTokens,
+    cacheDetails.cache_read_input_tokens,
+    cacheDetails.cacheReadInputTokens,
     outputDetails.cached_tokens,
     outputDetails.cache_tokens,
     outputDetails.cachedTokens,
@@ -3534,6 +3568,7 @@ function buildTargetUrl(baseUrl, requestPath) {
 
   // 如果 base_url 已经填到具体端点，直接使用，避免重复拼接。
   if (requestPath.endsWith('/chat/completions') && base.endsWith('/chat/completions')) return base;
+  if (requestPath.endsWith('/v1/messages') && base.endsWith('/v1/messages')) return base;
   if (requestPath.endsWith('/embeddings') && base.endsWith('/embeddings')) return base;
   if (!requestPath.endsWith('/chat/completions') && requestPath.endsWith('/completions') && base.endsWith('/completions')) return base;
 
@@ -3560,7 +3595,14 @@ function openaiToAnthropicRequest(body) {
 
   // 1. 提取 system 消息，放到顶层 system 字段
   const systemMsgs = (body.messages || []).filter(function(m) { return m.role === 'system'; });
-  const systemText = systemMsgs.map(function(m) { return typeof m.content === 'string' ? m.content : ''; }).filter(Boolean).join('\n');
+  const systemText = systemMsgs.map(function(m) {
+    if (typeof m.content === 'string') return m.content;
+    if (Array.isArray(m.content)) {
+      // 处理多模态数组格式，只提取 text 类型的 content
+      return m.content.filter(function(p) { return p.type === 'text'; }).map(function(p) { return p.text || ''; }).join('\n');
+    }
+    return '';
+  }).filter(Boolean).join('\n');
   if (systemText) {
     anthropicBody.system = systemText;
   }
@@ -3658,9 +3700,42 @@ function openaiToAnthropicRequest(body) {
     delete anthropicBody.stop;
   }
 
-  // 7. 删除 OpenAI 专有、Anthropic 不认识的字段
+  // 7. enable_thinking → thinking 转换（通义千问等模型用 enable_thinking，Anthropic 用 thinking）
+  if (anthropicBody.enable_thinking !== undefined) {
+    if (anthropicBody.enable_thinking === true) {
+      anthropicBody.thinking = { type: 'enabled' };
+      // Anthropic 要求 thinking 时必须有 budget_tokens，从 max_tokens 推算
+      if (anthropicBody.max_tokens) {
+        // 取 max_tokens 的 80%，上限 16384（Anthropic 最大推荐值）
+        anthropicBody.thinking.budget_tokens = Math.min(Math.floor(anthropicBody.max_tokens * 0.8), 16384);
+      } else {
+        anthropicBody.thinking.budget_tokens = 16384;
+      }
+    } else if (anthropicBody.enable_thinking === false) {
+      anthropicBody.thinking = { type: 'disabled' };
+    }
+    delete anthropicBody.enable_thinking;
+  }
+
+  // 7b. 如果启用了 thinking，强制 temperature = 1（Anthropic 要求）
+  if (anthropicBody.thinking && anthropicBody.thinking.type === 'enabled') {
+    anthropicBody.temperature = 1;
+  }
+
+  // 7c. reasoning_effort → Anthropic thinking 参数（不在删除列表中删除，而是转换）
+  if (anthropicBody.reasoning_effort !== undefined) {
+    var budgetMap = { low: 1024, medium: 4096, high: 16384, xhigh: 32768 };
+    var budget = budgetMap[anthropicBody.reasoning_effort] || 4096;
+    // 不覆盖已有的 thinking（来自 enable_thinking）
+    if (!anthropicBody.thinking || anthropicBody.thinking.type === 'disabled') {
+      anthropicBody.thinking = { type: 'enabled', budget_tokens: budget };
+    }
+    delete anthropicBody.reasoning_effort;
+  }
+
+  // 8. 删除 OpenAI 专有、Anthropic 不认识的字段
   var openaiOnly = ['stream_options', 'frequency_penalty', 'presence_penalty', 'logit_bias',
-    'user', 'n', 'seed', 'response_format', 'parallel_tool_calls', 'reasoning_effort'];
+    'user', 'n', 'seed', 'response_format', 'parallel_tool_calls'];
   for (var oi = 0; oi < openaiOnly.length; oi++) {
     delete anthropicBody[openaiOnly[oi]];
   }
@@ -3671,11 +3746,25 @@ function openaiToAnthropicRequest(body) {
 // Anthropic 非流式响应体 → OpenAI 非流式响应体
 function anthropicToOpenaiResponse(anthropicBody) {
   var content = anthropicBody.content || [];
-  var textContent = content.filter(function(c) { return c.type === 'text' || c.type === 'thinking'; }).map(function(c) { return c.text || c.thinking || ''; }).join('');
+  // 分离 text 和 thinking 内容
+  var textOnly = content.filter(function(c) { return c.type === 'text'; }).map(function(c) { return c.text || ''; }).join('');
+  var thinkingOnly = content.filter(function(c) { return c.type === 'thinking'; }).map(function(c) { return c.thinking || ''; }).join('');
   var toolUseContent = content.filter(function(c) { return c.type === 'tool_use'; });
+
+  // 【Fix 5】提取 thinking 块的 signature（多轮 thinking 对话必需）
+  var thinkingSignature = '';
+  var thinkingBlocks = content.filter(function(c) { return c.type === 'thinking'; });
+  for (var ti = 0; ti < thinkingBlocks.length; ti++) {
+    if (thinkingBlocks[ti].signature) {
+      thinkingSignature = thinkingBlocks[ti].signature;
+    }
+  }
 
   var finishMap = { end_turn: 'stop', max_tokens: 'length', stop_sequence: 'stop', tool_use: 'tool_calls' };
   var finishReason = finishMap[anthropicBody.stop_reason] || anthropicBody.stop_reason || 'stop';
+
+  var usageInputTokens = (anthropicBody.usage && anthropicBody.usage.input_tokens) || 0;
+  var usageOutputTokens = (anthropicBody.usage && anthropicBody.usage.output_tokens) || 0;
 
   var openaiResp = {
     id: anthropicBody.id || ('chatcmpl-' + Date.now()),
@@ -3684,16 +3773,30 @@ function anthropicToOpenaiResponse(anthropicBody) {
     model: anthropicBody.model || '',
     choices: [{
       index: 0,
-      message: { role: 'assistant', content: textContent || null },
+      message: { role: 'assistant', content: textOnly || null },
       finish_reason: finishReason,
       logprobs: null,
     }],
     usage: {
-      prompt_tokens: (anthropicBody.usage && anthropicBody.usage.input_tokens) || 0,
-      completion_tokens: (anthropicBody.usage && anthropicBody.usage.output_tokens) || 0,
-      total_tokens: (anthropicBody.usage && (anthropicBody.usage.input_tokens + anthropicBody.usage.output_tokens)) || 0,
+      prompt_tokens: usageInputTokens,
+      completion_tokens: usageOutputTokens,
+      // 【Fix 14】安全计算 total_tokens，避免 NaN
+      total_tokens: usageInputTokens + usageOutputTokens,
+      // Anthropic 缓存字段转换（使用 extractUsage 能识别的字段名）
+      cached_tokens: (anthropicBody.usage && anthropicBody.usage.cache_read_input_tokens) || 0,
+      cache_creation_input_tokens: (anthropicBody.usage && anthropicBody.usage.cache_creation_input_tokens) || 0,
     }
   };
+
+  // 如果有 thinking 内容，添加 reasoning_content 字段（DeepSeek 等模型用此格式）
+  if (thinkingOnly) {
+    openaiResp.choices[0].message.reasoning_content = thinkingOnly;
+  }
+
+  // 【Fix 5】如果 thinking 块有 signature，传递到 message 中
+  if (thinkingSignature) {
+    openaiResp.choices[0].message.reasoning_content_signature = thinkingSignature;
+  }
 
   // tool_use 内容 → tool_calls
   if (toolUseContent.length > 0) {
@@ -3717,6 +3820,8 @@ function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
   var textAccumulator = '';
   var currentToolCall = null;
   var snapshotIndex = 0;
+  // 【Fix 6/7】跟踪 thinking 块的 signature（多轮 thinking 对话必需）
+  var pendingThinkingSignature = '';
 
   async function finalize() {
     if (finalized) return;
@@ -3756,6 +3861,13 @@ function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
       case 'message_start': {
         var msg = parsed.message || {};
         msgInputTokens = (msg.usage && msg.usage.input_tokens) || 0;
+        // 【Fix 13】message_start 时就赋值 inputTokens，不要等到 message_delta
+        usage.inputTokens = msgInputTokens;
+        // 提取 Anthropic 缓存字段
+        if (msg.usage) {
+          usage.cacheTokens = msg.usage.cache_read_input_tokens || 0;
+          usage.cacheCreateTokens = msg.usage.cache_creation_input_tokens || 0;
+        }
         lines.push('data: ' + JSON.stringify({ choices: [{ delta: { role: 'assistant' }, index: 0 }] }));
         break;
       }
@@ -3779,7 +3891,12 @@ function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
         } else if (delta.type === 'thinking_delta') {
           var thinkText = delta.thinking || '';
           textAccumulator += thinkText;
-          lines.push('data: ' + JSON.stringify({ choices: [{ delta: { content: thinkText }, index: 0 }] }));
+          // 【Fix 6】提取 thinking_delta 中的 signature
+          if (delta.signature) {
+            pendingThinkingSignature = delta.signature;
+          }
+          // 发送 reasoning_content 字段（DeepSeek 等模型用此格式）
+          lines.push('data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: thinkText }, index: 0 }] }));
         } else if (delta.type === 'input_json_delta') {
           var partialJson = delta.partial_json || '';
           if (currentToolCall) currentToolCall.args += partialJson;
@@ -3788,6 +3905,11 @@ function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
         break;
       }
       case 'content_block_stop': {
+        // 【Fix 7】如果是 thinking 块结束（不在 tool_use 中），发送 signature
+        if (!currentToolCall && pendingThinkingSignature) {
+          lines.push('data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content_signature: pendingThinkingSignature }, index: 0 }] }));
+          pendingThinkingSignature = '';
+        }
         if (currentToolCall) currentToolCall = null;
         break;
       }
@@ -3800,7 +3922,13 @@ function createAnthropicStreamTransformer(upstreamBody, onFinalize) {
         var finishMap = { end_turn: 'stop', max_tokens: 'length', stop_sequence: 'stop', tool_use: 'tool_calls' };
         var fr = finishMap[msgDelta.stop_reason] || msgDelta.stop_reason || 'stop';
         var finishData = { choices: [{ delta: {}, finish_reason: fr, index: 0 }] };
-        finishData.usage = { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens, total_tokens: usage.totalTokens };
+        finishData.usage = { 
+          prompt_tokens: usage.inputTokens, 
+          completion_tokens: usage.outputTokens, 
+          total_tokens: usage.totalTokens,
+          cached_tokens: usage.cacheTokens || 0,
+          cache_creation_input_tokens: usage.cacheCreateTokens || 0
+        };
         lines.push('data: ' + JSON.stringify(finishData));
         break;
       }
