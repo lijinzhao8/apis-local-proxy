@@ -1,4 +1,4 @@
-﻿// APIs.js - 本地 LLM-APIs 服务器
+// APIs.js - 本地 LLM-APIs 服务器
 // 从 Cloudflare Worker 适配而来，可在 Node.js 本地运行
 'use strict';
 
@@ -165,6 +165,34 @@ function kvPut(key, value) {
   saveKV();
 }
 function kvPutJSON(key, value) { kvPut(key, JSON.stringify(value)); }
+
+// ==================== Responses API 对话历史存储 ====================
+// 存储 conversation history, key: resp_{responseId}, value: { messages: [], created_at: ms }
+// TTL: 6 小时
+const RESP_CONV_TTL = 6 * 60 * 60 * 1000;
+
+function loadConversation(responseId) {
+  if (!responseId) return null;
+  const key = 'resp_' + responseId;
+  const data = kvGetJSON(key);
+  if (!data || !Array.isArray(data.messages)) return null;
+  if (Date.now() - data.created_at > RESP_CONV_TTL) {
+    kvPut(key, null);
+    return null;
+  }
+  return data.messages;
+}
+
+function saveConversation(responseId, messages) {
+  if (!responseId || !Array.isArray(messages)) return;
+  const key = 'resp_' + responseId;
+  kvPutJSON(key, { messages, created_at: Date.now() });
+}
+
+function deleteConversation(responseId) {
+  if (!responseId) return;
+  kvPut('resp_' + responseId, null);
+}
 
 // ==================== 内存 DO 实现 ====================
 const concurrencyDO = {
@@ -729,7 +757,7 @@ function handleAdmin(request, corsHeaders) {
   h += '<div id="allowanceSharedBox">';
   h += '<div class="form-row"><div class="form-group"><label>中转共享组名称</label><input type="text" id="f_sharedGroupName" placeholder="例：OpenRouter"></div><div class="form-group"><label>共享余额（剩多少钱）</label><input type="number" step="0.01" id="f_sharedBalance" placeholder="100.00"></div></div>';
   h += '<div class="form-group"><label>同一中转账号（勾选共享余额）</label><div id="f_sharedAccounts" style="max-height:120px;overflow:auto;border:1px solid #ddd;border-radius:6px;padding:8px"></div></div>';
-  h += '<div class="form-group"><label>中转价格</label><textarea id="f_sharedRates" style="display:none"></textarea><div id="sharedRatesEditor" class="rates-editor"></div></div>';
+  h += '<div class="form-group"><label>账号倍率（必填）</label><textarea id="f_accountRates" style="display:none"></textarea><div id="accountRatesEditor" class="rates-editor"></div></div>';
   h += '</div>';
   h += '<div id="allowanceTotalBox" style="display:none">';
   h += '<div class="form-row"><div class="form-group"><label>总量模式</label><select id="f_quotaMode"><option value="count">按次数</option><option value="usage">按余额</option><option value="points">按积分</option></select></div><div class="form-group"><label>到期日</label><input type="date" id="f_quotaExpires"></div></div>';
@@ -780,7 +808,7 @@ function handleAdmin(request, corsHeaders) {
   h += 'function renderAccounts(){';
   h += 'var el=document.getElementById("accountList");';
   h += 'if(!accounts.length){el.innerHTML=\'<div class="empty"><p>暂无账号，点击上方按钮添加</p></div>\';return}';
-  h += 'var t="<table><thead><tr><th>名称</th><th>负载</th><th>余量</th><th>操作</th><th>模型</th><th>状态</th><th>映射</th><th>优先级/权重</th><th>池模式</th><th>重试次数</th><th>备注</th></tr></thead><tbody>";';
+  h += 'var t="<table><thead><tr><th>名称</th><th>负载</th><th>余量</th><th>操作</th><th>模型</th><th>状态</th><th>映射</th><th>优先级/权重</th><th>池模式</th><th>备注</th></tr></thead><tbody>";';
   h += 'for(var i=0;i<accounts.length;i++){';
   h += 'var a=accounts[i];';
   h += 'var s=(a.enabled!==false)?"<span class=\\"badge bg-green badge-toggle\\" data-toggle-enabled=\\""+a.id+"\\">启用</span>":"<span class=\\"badge bg-red badge-toggle\\" data-toggle-enabled=\\""+a.id+"\\">禁用</span>";';
@@ -803,7 +831,6 @@ function handleAdmin(request, corsHeaders) {
   h += 't+="<td>"+(a.priority||0)+"/"+(a.weight||1)+"</td>";';
   h += 'var pm=a.pool_mode===true?"<span class=\\"badge bg-green\\">是</span>":"<span class=\\"badge bg-red\\">否</span>";';
   h += 't+="<td>"+pm+"</td>";';
-  h += 't+="<td>"+(a.pool_mode===true?(a.pool_mode_retry_count!=null?a.pool_mode_retry_count:3):"-")+"</td>";';
   // 格式列已移除
   h += 't+="<td>"+esc(a.note||"-")+"</td></tr>"';
   h += '}';
@@ -848,21 +875,21 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
   h += '}';
   h += 'function getAllowanceFormData(){';
   h += 'var type=document.getElementById("f_poolMode").value==="true"?"shared":"total";var data={type:type};';
-  h += 'if(type==="shared"){var ids=[];document.querySelectorAll(".allow-acct:checked").forEach(function(cb){ids.push(cb.value)});data.shared_group_name=document.getElementById("f_sharedGroupName").value.trim();data.shared_balance=parseFloat(document.getElementById("f_sharedBalance").value)||0;data.shared_rates_text=document.getElementById("f_sharedRates").value;data.shared_account_ids=ids}';
+  h += 'if(type==="shared"){var ids=[];document.querySelectorAll(".allow-acct:checked").forEach(function(cb){ids.push(cb.value)});data.shared_group_name=document.getElementById("f_sharedGroupName").value.trim();data.shared_balance=parseFloat(document.getElementById("f_sharedBalance").value)||0;data.shared_account_ids=ids;data.account_rates_text=document.getElementById("f_accountRates").value}';
   h += 'if(type==="total"){data.quota_mode=document.getElementById("f_quotaMode").value;data.quota_expires_at=document.getElementById("f_quotaExpires").value;data.quota_total=parseFloat(document.getElementById("f_quotaTotal").value)||0;data.quota_rates_text=document.getElementById("f_quotaRates").value;data.quota_display_currency=document.getElementById("f_quotaDisplayCurrency").checked;var remEl=document.getElementById("f_quotaRemaining");var remVal=remEl&&remEl.closest(".form-group").style.display!=="none"?remEl.value:"";if(remVal!==""&&data.quota_mode==="points"){var total=data.quota_total||1;remVal=Math.ceil(Number(remVal)/100*total)}data.remaining=remVal}';
   h += 'return data}';
   h += 'function renderAllowanceAccounts(currentId,selectedIds){var el=document.getElementById("f_sharedAccounts");if(!el)return;var html="";selectedIds=selectedIds||[];for(var i=0;i<accounts.length;i++){var a=accounts[i];var checked=(a.id===currentId||selectedIds.indexOf(a.id)!==-1)?" checked":"";html+="<label style=\\"display:block;margin:4px 0\\"><input type=\\"checkbox\\" class=\\"allow-acct\\" value=\\""+a.id+"\\""+checked+"> "+esc(a.name)+"</label>"}el.innerHTML=html||"<span class=\\"gray\\">暂无账号</span>"}';
   h += 'function toggleAllowanceSections(){var pm=document.getElementById("f_poolMode").value==="true";var type=pm?"shared":"total";document.getElementById("allowanceSharedBox").style.display=type==="shared"?"block":"none";document.getElementById("allowanceTotalBox").style.display=type==="total"?"block":"none";var rc=document.getElementById("f_retryCountGroup");if(rc)rc.style.display=pm?"":"none";var rs=document.getElementById("f_retryStatusesGroup");if(rs)rs.style.display=pm?"":"none"}';
   h += 'function currentYearEnd(){var d=new Date();return d.getFullYear()+"-12-31"}';
-  h += 'function refreshRatesEditors(){var sharedTa=document.getElementById("f_sharedRates");var sharedEd=document.getElementById("sharedRatesEditor");var quotaTa=document.getElementById("f_quotaRates");var quotaEd=document.getElementById("quotaRatesEditor");if(sharedTa&&sharedEd){var showCalls=false;initRatesEditor("f_sharedRates","sharedRatesEditor","mixed")}if(quotaTa&&quotaEd){var showCalls=document.getElementById("f_quotaMode").value==="count";initRatesEditor("f_quotaRates","quotaRatesEditor",showCalls)}}';
+  h += 'function refreshRatesEditors(){var quotaTa=document.getElementById("f_quotaRates");var quotaEd=document.getElementById("quotaRatesEditor");var accountTa=document.getElementById("f_accountRates");var accountEd=document.getElementById("accountRatesEditor");if(quotaTa&&quotaEd){var showCalls=document.getElementById("f_quotaMode").value==="count";initRatesEditor("f_quotaRates","quotaRatesEditor",showCalls)}if(accountTa&&accountEd){initRatesEditor("f_accountRates","accountRatesEditor","mixed")}}';
   h += 'function updateQuotaRates(){var mode=document.getElementById("f_quotaMode").value;var row=document.getElementById("f_quotaDisplayCurrencyRow");if(row)row.style.display=mode==="usage"?"block":"none";var dc=document.getElementById("f_quotaDisplayCurrency");if(dc&&mode!=="usage")dc.checked=false;var remRow=document.getElementById("f_quotaRemainingRow");if(remRow){remRow.style.display=mode==="usage"?"none":"block";var remLabel=remRow.querySelector("label");if(remLabel)remLabel.textContent=mode==="points"?"余量(%)":"余量"}var tl=document.getElementById("f_quotaTotalLabel");if(tl){if(mode==="count")tl.textContent="总次数";else if(mode==="usage")tl.textContent="总量";else if(mode==="points")tl.textContent="总积分"}var re=document.getElementById("f_quotaRates");if(re&&!re.value.trim()){if(mode==="count")re.value="* calls=1";else re.value="* input=1 output=4 cache_hit=0.15 cache_create=1"}refreshRatesEditors()}';
   h += 'function showModelPicker(){var el=document.getElementById("modelPickerPanel");if(el.style.display!=="none"){el.style.display="none";return}var url=document.getElementById("f_url").value.trim();var key=document.getElementById("f_key").value.trim();if(!url||!key){toast("请先填写接口地址和API Key","err");return}el.innerHTML="<div style=\\"text-align:center;padding:20px;color:#999\\">正在获取模型列表...</div>";el.style.display="block";adminFetch(base+"/admin/accounts/fetch-models",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({base_url:url,api_key:key})}).then(function(r){return r.json()}).then(function(d){if(!d.success){el.innerHTML="<div style=\\"padding:12px;color:#c00\\">获取失败: "+esc(d.error||"")+"</div><div style=\\"margin-top:8px\\"><button class=\\"btn btn-sm btn-outline\\" id=\\"btnPickerCancel\\">返回</button></div>";document.getElementById("btnPickerCancel").addEventListener("click",function(){el.style.display="none"});return}if(!d.models||!d.models.length){el.innerHTML="<div style=\\"padding:12px;color:#888\\">上游无可用模型</div><div style=\\"margin-top:8px\\"><button class=\\"btn btn-sm btn-outline\\" id=\\"btnPickerCancel\\">返回</button></div>";document.getElementById("btnPickerCancel").addEventListener("click",function(){el.style.display="none"});return}var html="<div style=\\"font-size:12px;color:#888;margin-bottom:8px\\">共 "+d.models.length+" 个模型，勾选后点确定</div><div style=\\"max-height:40vh;overflow-y:auto;border:1px solid #eee;border-radius:6px;padding:8px;display:flex;flex-wrap:wrap;align-items:flex-start\\">";for(var i=0;i<d.models.length;i++){var mid=d.models[i];html+="<label style=\\"display:inline-flex;align-items:center;gap:4px;padding:4px 10px;cursor:pointer;user-select:none;font-size:13px;white-space:nowrap\\"><input type=\\"checkbox\\" class=\\"picker-cb\\" value=\\""+esc(mid)+"\\">"+esc(mid)+"</label>"}html+="</div><div style=\\"display:flex;justify-content:flex-end;gap:8px;margin-top:10px\\"><button class=\\"btn btn-sm btn-outline\\" id=\\"btnPickerCancel\\">返回</button><button class=\\"btn btn-sm btn-primary\\" id=\\"btnPickerConfirm\\">确定</button></div>";el.innerHTML=html;document.getElementById("btnPickerCancel").addEventListener("click",function(){el.style.display="none"});document.getElementById("btnPickerConfirm").addEventListener("click",function(){var ta=document.getElementById("f_models");var cbs=el.querySelectorAll(".picker-cb:checked");var added=[];for(var j=0;j<cbs.length;j++){added.push(cbs[j].value)}if(!added.length){toast("请至少勾选一个模型","err");return}if(ta.value&&!ta.value.endsWith("\\n"))ta.value+="\\n";ta.value+=added.join("\\n");el.style.display="none";var allowanceType=document.getElementById("f_allowanceType").value;if(allowanceType==="shared"||allowanceType==="total"){var ratesTa=allowanceType==="shared"?document.getElementById("f_sharedRates"):document.getElementById("f_quotaRates");var editorId=allowanceType==="shared"?"sharedRatesEditor":"quotaRatesEditor";var showCalls=allowanceType==="total"&&document.getElementById("f_quotaMode").value==="count";var ratesRows=parseRatesToRows(ratesTa.value);var exist={};for(var j=0;j<ratesRows.length;j++){exist[ratesRows[j].model]=true}var changed=false;for(var j=0;j<added.length;j++){if(!exist[added[j]]&&added[j]!=="*"){ratesRows.push(showCalls?{model:added[j],calls:""}:{model:added[j],input:"",output:"",cache_hit:"",cache_create:"",multiplier:"",time_mult:""});exist[added[j]]=true;changed=true}}if(changed){ratesTa.value=rowsToRatesText(ratesRows);initRatesEditor(ratesTa.id,editorId,showCalls)}}})}).catch(function(e){el.innerHTML="<div style=\\"padding:12px;color:#c00\\">请求失败: "+esc(e.message)+"</div><div style=\\"margin-top:8px\\"><button class=\\"btn btn-sm btn-outline\\" id=\\"btnPickerCancel\\">返回</button></div>";document.getElementById("btnPickerCancel").addEventListener("click",function(){el.style.display="none"})})}';
   h += 'function fillAllowanceForm(a){';
   h += 'var info=findAllowanceInfo(a);';
-  h += 'document.getElementById("f_sharedGroupName").value="";document.getElementById("f_sharedBalance").value="";document.getElementById("f_sharedRates").value="* input=0.15 output=0.60 cache_hit=0.03 cache_create=0.15";';
+  h += 'document.getElementById("f_sharedGroupName").value="";document.getElementById("f_sharedBalance").value="";document.getElementById("f_accountRates").value="";';
   h += 'document.getElementById("f_quotaMode").value="count";document.getElementById("f_quotaExpires").value=currentYearEnd();document.getElementById("f_quotaTotal").value="";document.getElementById("f_quotaRemaining").value="";updateQuotaRates();';
-  h += 'if(!info){document.getElementById("f_quotaRates").value="";document.getElementById("f_sharedRates").value="";renderAllowanceAccounts(a?a.id:"",[]);toggleAllowanceSections();refreshRatesEditors();return}';
-  h += 'if(info.type==="shared"){document.getElementById("f_sharedGroupName").value=info.group.name||"";var sharedSt=allowanceStatus[info.targetId]||{};var sharedRem=sharedSt.remainingUnits!=null?Number(sharedSt.remainingUnits)/1000000:(info.group.initial_balance||0);document.getElementById("f_sharedBalance").value=sharedRem;document.getElementById("f_sharedRates").value=info.group.rates_text||"";renderAllowanceAccounts(a.id,info.group.account_ids||[])}';
+  h += 'if(!info){document.getElementById("f_quotaRates").value="";renderAllowanceAccounts(a?a.id:"",[]);toggleAllowanceSections();refreshRatesEditors();return}';
+  h += 'if(info.type==="shared"){document.getElementById("f_sharedGroupName").value=info.group.name||"";var sharedSt=allowanceStatus[info.targetId]||{};var sharedRem=sharedSt.remainingUnits!=null?Number(sharedSt.remainingUnits)/1000000:(info.group.initial_balance||0);document.getElementById("f_sharedBalance").value=sharedRem;var accountQuota=(allowanceConfig.account_quotas||{})[a.id];document.getElementById("f_accountRates").value=accountQuota&&accountQuota.rates_text?accountQuota.rates_text:"";renderAllowanceAccounts(a.id,info.group.account_ids||[])}';
   h += 'else{document.getElementById("f_quotaMode").value=info.quota.mode||"count";document.getElementById("f_quotaExpires").value=info.quota.expires_at||"";document.getElementById("f_quotaRates").value=info.quota.rates_text||"";document.getElementById("f_quotaDisplayCurrency").checked=info.quota.display_currency===true;var st=allowanceStatus[info.targetId]||{};var isCur=info.quota.display_currency===true;var mode=info.quota.mode;var remVal="";var totalVal=info.quota.initial_total||"";if(st.remainingUnits!=null){if(mode==="points"&&st.totalUnits>0){remVal=(Number(st.remainingUnits)/Number(st.totalUnits)*100).toFixed(2)}else if(isCur){remVal=Number(st.remainingUnits)/1000000;totalVal=remVal}else{remVal=st.remainingUnits}}document.getElementById("f_quotaTotal").value=totalVal;document.getElementById("f_quotaRemaining").value=remVal;renderAllowanceAccounts(a.id,[])}';
   h += 'var sr=document.getElementById("f_quotaRates").value;updateQuotaRates();document.getElementById("f_quotaRates").value=sr;toggleAllowanceSections();refreshRatesEditors()}';
 
@@ -902,7 +929,7 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
 
   // 保存上游账号
   h += 'async function saveAccount(){';
-  h += 'ratesSync("sharedRatesEditor");ratesSync("quotaRatesEditor");';
+  h += 'ratesSync("quotaRatesEditor");ratesSync("accountRatesEditor");';
   h += 'var id=document.getElementById("editId").value;';
   h += 'var name=document.getElementById("f_name").value.trim();';
   h += 'var url=document.getElementById("f_url").value.trim();';
@@ -918,7 +945,7 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
   h += 'var pm=document.getElementById("f_poolMode").value==="true";';
   h += 'var rc=parseInt(document.getElementById("f_retryCount").value)||0;';
   h += 'if(rc<0)rc=0;if(rc>10)rc=10;';
-  h += 'var allowType=pm?"shared":"total";var ratesText=allowType==="shared"?document.getElementById("f_sharedRates").value:document.getElementById("f_quotaRates").value;var rr=parseRatesToRows(ratesText);if(en){var rMap={};var hasStar=false;for(var ri=0;ri<rr.length;ri++){rMap[rr[ri].model]=rr[ri];if(rr[ri].model==="*")hasStar=true}if(hasStar){var wc=rMap["*"];if(!wc.input&&!wc.output&&!wc.cache_hit&&!wc.cache_create&&!wc.calls)hasStar=false}if(!hasStar){var missing=[];for(var mi=0;mi<models.length;mi++){var mm=models[mi];var rm=rMap[mm];if(!rm||(!rm.input&&!rm.output&&!rm.cache_hit&&!rm.cache_create&&!rm.calls))missing.push(mm)}if(missing.length){toast("以下模型缺少消耗规则: "+missing.join(", "),"err");return}}};'
+  h += 'var allowType=pm?"shared":"total";var ratesText=allowType==="shared"?document.getElementById("f_accountRates").value:document.getElementById("f_quotaRates").value;var rr=parseRatesToRows(ratesText);if(en){var rMap={};var hasStar=false;for(var ri=0;ri<rr.length;ri++){rMap[rr[ri].model]=rr[ri];if(rr[ri].model==="*")hasStar=true}if(hasStar){var wc=rMap["*"];if(!wc.input&&!wc.output&&!wc.cache_hit&&!wc.cache_create&&!wc.calls)hasStar=false}if(!hasStar){var missing=[];for(var mi=0;mi<models.length;mi++){var mm=models[mi];var rm=rMap[mm];if(!rm||(!rm.input&&!rm.output&&!rm.cache_hit&&!rm.cache_create&&!rm.calls))missing.push(mm)}if(missing.length){toast("以下模型缺少消耗规则: "+missing.join(", "),"err");return}}};'
   h += 'var format=document.getElementById("f_format").value;';
   h += 'var mmtext=document.getElementById("f_modelMap").value.trim();';
   h += 'var model_map={};';
@@ -1163,7 +1190,7 @@ h += 'if(info.quota.display_currency){var v=Math.max(0,scaleVal(rem));var cls2=v
   h += 'function pf(v){if(!v&&v!==0)return 0;v=String(v).toLowerCase().trim();if(v.endsWith("b"))return Math.round(parseFloat(v)*1000000000);if(v.endsWith("m"))return Math.round(parseFloat(v)*1000000);if(v.endsWith("k"))return Math.round(parseFloat(v)*1000);return Math.round(parseFloat(v)||0)}';
   h += 'function findAcctByName(n){for(var i=0;i<accounts.length;i++){if(accounts[i].name===n)return accounts[i]}return null}';
   h += 'function findAcctForModel(m){for(var i=0;i<accounts.length;i++){var ms=accounts[i].models||[];for(var j=0;j<ms.length;j++){if(ms[j]===m)return accounts[i]}}return null}';
-  h += 'function formatConsumed(name,value){var acct=findAcctByName(name);if(!acct){return ft(value)}var info=findAllowanceInfo(acct);if(info&&info.type==="shared"){return"¥"+scaleVal(value).toFixed(2)}if(info&&info.type==="total"){if(info.quota.display_currency)return"¥"+scaleVal(value).toFixed(2);if(info.quota.mode==="count")return value+"次";var t=Number(info.quota.initial_total||0);if(t>0)return(value/t*100).toFixed(2)+"%"}return ft(value)}';
+  h += 'function formatConsumed(name,value){var acct=findAcctByName(name);if(!acct){return ft(value)}var info=findAllowanceInfo(acct);if(info&&info.type==="shared"){return"¥"+scaleVal(value).toFixed(4)}if(info&&info.type==="total"){if(info.quota.display_currency)return"¥"+scaleVal(value).toFixed(4);if(info.quota.mode==="count")return value+"次";var t=Number(info.quota.initial_total||0);if(t>0)return(value/t*100).toFixed(2)+"%"}return ft(value)}';
   h += 'function parseConsumed(name,value){var s=String(value||"").trim();if(s.indexOf("¥")===0)return Math.round(parseFloat(s.substring(1))*1000000);if(s.indexOf("次")===s.length-1&&s.length>1)return parseInt(s)||0;if(s.indexOf("%")===s.length-1&&s.length>1){var acct=findAcctByName(name);if(acct){var info=findAllowanceInfo(acct);if(info&&info.type==="total"){var t=Number(info.quota.initial_total||0);if(t>0)return Math.round(parseFloat(s)/100*t)}}return parseFloat(s)||0}return pf(s)}';
   h += 'async function loadStats(){';
   h += 'try{var r=await adminFetch(base+"/admin/usage/stats");var d=await r.json();';
@@ -2163,8 +2190,18 @@ async function handleResponsesAPI(request, corsHeaders) {
   }
   model = model.trim();
 
-  // 转换为 chat/completions 格式
-  const messages = responsesInputToMessages(body.input);
+  // 处理 previous_response_id：加载历史对话
+  const previousResponseId = body.previous_response_id;
+  const previousMessages = previousResponseId ? (loadConversation(previousResponseId) || []) : [];
+  if (previousResponseId && previousMessages.length > 0) {
+    deleteConversation(previousResponseId);
+  }
+
+  // 转换为 chat/completions 格式，合并历史消息
+  const currentMessages = responsesInputToMessages(body.input);
+  const messages = [...previousMessages, ...currentMessages];
+  // 深拷贝一份纯数据用于存储，避免 openaiToAnthropicRequest 的 cache_control 原地修改污染
+  const allInputMessages = JSON.parse(JSON.stringify(messages));
   const chatBody = {
     model,
     messages,
@@ -2210,7 +2247,7 @@ async function handleResponsesAPI(request, corsHeaders) {
         const mappedModel = findMappedModel(acct, model);
         let bodyToSend;
         if (isAnthropic) {
-          var baseForAnthropic = (mappedModel !== model) ? { ...chatBody, model: mappedModel } : { ...chatBody };
+          var baseForAnthropic = (mappedModel !== model) ? { ...chatBody, model: mappedModel, messages: JSON.parse(JSON.stringify(chatBody.messages)) } : { ...chatBody, messages: JSON.parse(JSON.stringify(chatBody.messages)) };
           bodyToSend = openaiToAnthropicRequest(baseForAnthropic);
         } else {
           bodyToSend = (mappedModel !== model) ? { ...chatBody, model: mappedModel } : { ...chatBody };
@@ -2219,13 +2256,14 @@ async function handleResponsesAPI(request, corsHeaders) {
           }
         }
 
-        const allowanceRuntime = resolveAllowanceRuntime(acct, mappedModel || model, allowanceConfig, allowanceStatus);
-        if (allowanceRuntime && !allowanceRuntime.allowed) {
-          lastError = '[' + acct.name + '] allowance ' + allowanceRuntime.reason;
-          continue;
-        }
+          const allowanceRuntime = resolveAllowanceRuntime(acct, mappedModel || model, allowanceConfig, allowanceStatus);
+          if (allowanceRuntime && !allowanceRuntime.allowed) {
+            lastError = '[' + acct.name + '] allowance ' + allowanceRuntime.reason;
+            continue;
+          }
+          const allowanceInfo = allowanceRuntime ? allowanceRuntime.info : null;
 
-        const poolMode = isPoolMode(acct);
+          const poolMode = isPoolMode(acct);
         const maxRetries = poolMode ? normalizePoolRetryCount(acct) : 0;
         const retryStatuses = poolMode ? normalizePoolRetryStatuses(acct) : [];
         let attempt = 0;
@@ -2271,7 +2309,7 @@ async function handleResponsesAPI(request, corsHeaders) {
                 });
                 const tReader = transformer.getReader();
                 const decoder = new TextDecoder();
-                const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false };
+                const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false, assistantContent: '' };
                 (async () => {
                   let buffer = '';
                   try {
@@ -2290,6 +2328,10 @@ async function handleResponsesAPI(request, corsHeaders) {
                         }
                         try {
                           const chatChunk = JSON.parse(data);
+                          // 累积 assistant 回复内容
+                          if (chatChunk.choices && chatChunk.choices[0] && chatChunk.choices[0].delta && chatChunk.choices[0].delta.content) {
+                            state.assistantContent += chatChunk.choices[0].delta.content;
+                          }
                           const responseLines = chatStreamChunkToResponses(chatChunk, responseId, state);
                           for (const rl of responseLines) {
                             await writer.write(new TextEncoder().encode(rl + '\n\n'));
@@ -2297,7 +2339,12 @@ async function handleResponsesAPI(request, corsHeaders) {
                         } catch {}
                       }
                     }
-                  } catch {} finally { await writer.close(); }
+                  } catch {} finally {
+                    if (state.assistantContent) {
+                      saveConversation(responseId, [...allInputMessages, { role: 'assistant', content: state.assistantContent }]);
+                    }
+                    await writer.close();
+                  }
                 })();
                 return new Response(readable, {
                   status: 200,
@@ -2316,7 +2363,7 @@ async function handleResponsesAPI(request, corsHeaders) {
               const decoder = new TextDecoder();
 
               (async () => {
-                const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false };
+                const state = { started: false, outputIndex: 0, itemId: generateOutputItemId(), hasContent: false, assistantContent: '' };
                 let buffer = '';
                 let finalUsage = null;
                 try {
@@ -2337,6 +2384,7 @@ async function handleResponsesAPI(request, corsHeaders) {
                         const chatChunk = JSON.parse(data);
                         if (chatChunk.choices && chatChunk.choices[0] && chatChunk.choices[0].delta && chatChunk.choices[0].delta.content) {
                           state.hasContent = true;
+                          state.assistantContent += chatChunk.choices[0].delta.content;
                         }
                         // 捕获最后一个包含 usage 的 chunk
                         if (chatChunk.usage) {
@@ -2354,6 +2402,9 @@ async function handleResponsesAPI(request, corsHeaders) {
                 if (finalUsage) {
                   const chatUsage = extractUsageTokens(finalUsage);
                   recordUsageAndDebit(allowanceInfo, acct, model, model, chatUsage, bodyToSend, Date.now() - startTime, 200, true, '', request, ua, ip).catch(() => {});
+                }
+                if (state.assistantContent) {
+                  saveConversation(responseId, [...allInputMessages, { role: 'assistant', content: state.assistantContent }]);
                 }
                 await writer.close();
               })();
@@ -2377,6 +2428,9 @@ async function handleResponsesAPI(request, corsHeaders) {
                 // 【Fix 4】使用 extractUsageTokens 提取完整的 usage（含 cache 字段）
                 const usage = extractUsageTokens(anthropicResp.usage || anthropicResp);
                 recordUsageAndDebit(allowanceInfo, acct, model, model, usage, bodyToSend, Date.now() - startTime, 200, false, '', request, ua, ip).catch(() => {});
+                // 保存对话历史
+                const astMsg = openaiData.choices?.[0]?.message;
+                if (astMsg) saveConversation(responseId, [...allInputMessages, astMsg]);
                 return new Response(JSON.stringify(responsesResp), {
                   headers: { 'Content-Type': 'application/json', ...corsHeaders },
                 });
@@ -2385,6 +2439,8 @@ async function handleResponsesAPI(request, corsHeaders) {
               const responsesResp = chatResponseToResponses(chatResp, responseId);
               const chatUsage = extractUsageTokens(chatResp.usage || chatResp);
               recordUsageAndDebit(allowanceInfo, acct, model, model, chatUsage, bodyToSend, Date.now() - startTime, 200, false, '', request, ua, ip).catch(() => {});
+              const astMsg2 = chatResp.choices?.[0]?.message;
+              if (astMsg2) saveConversation(responseId, [...allInputMessages, astMsg2]);
               return new Response(JSON.stringify(responsesResp), {
                 headers: { 'Content-Type': 'application/json', ...corsHeaders },
               });
@@ -2562,6 +2618,8 @@ async function handleProxy(request, path, corsHeaders) {
             'X-Worker-Time': String(tFetch - startTime) + 'ms',
             'X-Upstream-Time': String(tResp - tFetch) + 'ms',
           };
+
+
 
           // 2xx/3xx 成功
           if (response.ok) {
@@ -3007,12 +3065,15 @@ function resolveAllowanceForAccount(acct, config) {
   if (!acct || !config) return null;
   for (const group of (config.shared_groups || [])) {
     if (group && group.enabled !== false && Array.isArray(group.account_ids) && group.account_ids.indexOf(acct.id) !== -1) {
-      return { type: 'shared', group, target: allowanceTargetFromSharedGroup(group) };
+      // 检查账号是否有自己的 rates_text（优先级高于组的默认倍率）
+      const accountQuota = config.account_quotas && config.account_quotas[acct.id];
+      const accountRatesText = accountQuota && accountQuota.rates_text ? accountQuota.rates_text : null;
+      return { type: 'shared', group, target: allowanceTargetFromSharedGroup(group), accountId: acct.id, accountRatesText };
     }
   }
   const quota = config.account_quotas && config.account_quotas[acct.id];
   if (quota && quota.enabled !== false) {
-    return { type: 'total', quota, target: allowanceTargetFromAccountQuota(acct.id, quota) };
+    return { type: 'total', quota, target: allowanceTargetFromAccountQuota(acct.id, quota), accountId: acct.id };
   }
   return null;
 }
@@ -3138,7 +3199,13 @@ function findAllowanceRate(ratesText, model) {
 function hasAllowanceRate(info, model) {
   if (!info) return true;
   if (info.type === 'total' && info.quota && info.quota.mode === 'count') return true;
-  const text = info.type === 'shared' ? info.group.rates_text : info.quota.rates_text;
+  // 优先使用账号自己的 rates_text（如果有的话），否则用组的默认倍率
+  let text;
+  if (info.type === 'shared') {
+    text = info.accountRatesText || info.group.rates_text;
+  } else {
+    text = info.quota.rates_text;
+  }
   const rate = findAllowanceRate(text, model || '*');
   if (!rate) return false;
   // shared/usage 模式：至少 input/output/cache_hit/cache_create 有一个正数
@@ -3179,7 +3246,18 @@ function calculateAllowanceDebitUnits(info, model, usage) {
     const rate = findAllowanceRate(info.quota.rates_text, model) || { calls: 1 };
     return Math.max(0, Math.ceil(Number(rate.calls != null ? rate.calls : 1)));
   }
-  const ratesText = info.type === 'shared' ? info.group.rates_text : info.quota.rates_text;
+  // 优先使用账号自己的 rates_text（如果有的话），否则用组的默认倍率
+  let ratesText;
+  if (info.type === 'shared') {
+    // 如果账号有自己的 rates_text，优先使用
+    if (info.accountRatesText) {
+      ratesText = info.accountRatesText;
+    } else {
+      ratesText = info.group.rates_text;
+    }
+  } else {
+    ratesText = info.quota.rates_text;
+  }
   const rate = findAllowanceRate(ratesText, model);
   if (!rate) return 0;
   // shared 模式支持 calls（按次计费）
@@ -3305,7 +3383,27 @@ async function updateAllowanceConfigForAccount(accountId, allowance, accounts) {
     const existingIds = existingGroup ? (existingGroup.account_ids || []) : [];
     const finalIds = uniqueStrings([...existingIds, ...ids]);
     removeAccountsFromGroups(ids);
-    finalIds.forEach(id => { delete config.account_quotas[id]; });
+    // 不再删除账号的 account_quotas，而是只删除非倍率相关的字段
+    // 账号可以有自己的 rates_text（独立倍率），同时共享余额
+    finalIds.forEach(id => {
+      if (config.account_quotas[id]) {
+        // 只保留 rates_text，删除其他字段
+        const existingRatesText = config.account_quotas[id].rates_text;
+        if (existingRatesText) {
+          config.account_quotas[id] = { enabled: true, rates_text: existingRatesText };
+        } else {
+          delete config.account_quotas[id];
+        }
+      }
+    });
+    // 如果当前账号有独立倍率，保存它
+    const accountRatesText = String(allowance.account_rates_text || '').trim();
+    if (accountRatesText) {
+      config.account_quotas[accountId] = { enabled: true, rates_text: accountRatesText };
+    } else {
+      // 如果没有独立倍率，删除该账号的 account_quotas
+      delete config.account_quotas[accountId];
+    }
     let group = existingGroup || null;
     if (!group) {
       group = { id: normalizeGroupId(name + now), name, created_at: now };
@@ -3319,7 +3417,6 @@ async function updateAllowanceConfigForAccount(accountId, allowance, accounts) {
     const oldBalance = Number(group.initial_balance || 0);
     const newBalance = Number(allowance.shared_balance || 0);
     group.initial_balance = newBalance;
-    group.rates_text = String(allowance.shared_rates_text || '');
     group.updated_at = now;
     await saveAllowanceConfig(config);
     if (allowance.remaining != null && allowance.remaining !== '') {
@@ -3645,7 +3742,8 @@ function openaiToAnthropicRequest(body) {
     return '';
   }).filter(Boolean).join('\n');
   if (systemText) {
-    anthropicBody.system = systemText;
+    // 使用数组格式以便添加 cache_control 标记（触发 Prompt Caching）
+    anthropicBody.system = [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }];
   }
 
   // 2. 过滤 system 消息，保留其他消息，并逐条转换
@@ -3700,6 +3798,25 @@ function openaiToAnthropicRequest(body) {
     return msg;
   });
   anthropicBody.messages = messages;
+
+  // 2b. 给最后 2 条消息添加 cache_control 标记（触发 Prompt Caching）
+  var cacheMsgCount = Math.min(2, messages.length);
+  for (var ci = messages.length - cacheMsgCount; ci < messages.length; ci++) {
+    var msg = messages[ci];
+    if (typeof msg.content === 'string') {
+      // 字符串 → 数组格式 + cache_control
+      msg.content = [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }];
+    } else if (Array.isArray(msg.content) && msg.content.length > 0) {
+      // 数组 → 给最后一个 text/image block 添加 cache_control
+      for (var bi = msg.content.length - 1; bi >= 0; bi--) {
+        var block = msg.content[bi];
+        if (block.type === 'text' || block.type === 'image') {
+          block.cache_control = { type: 'ephemeral' };
+          break;
+        }
+      }
+    }
+  }
 
   // 3. max_tokens / max_completion_tokens 归一化
   if (anthropicBody.max_completion_tokens !== undefined) {
